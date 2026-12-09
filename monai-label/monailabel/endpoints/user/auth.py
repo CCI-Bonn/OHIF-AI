@@ -88,7 +88,9 @@ def from_token(token: str):
     }
 
     key = get_public_key(settings.MONAI_LABEL_AUTH_REALM_URI)
-    payload = jwt.decode(token, key, options=options)
+    # PyJWT >= 2.0 requires an explicit algorithm list. The key is the realm's RSA public key,
+    # so only RS256 is accepted (never a symmetric algorithm, which would let the public key sign).
+    payload = jwt.decode(token, key, algorithms=["RS256"], options=options)
 
     username: str = payload.get(settings.MONAI_LABEL_AUTH_TOKEN_USERNAME)
     email: str = payload.get(settings.MONAI_LABEL_AUTH_TOKEN_EMAIL)
