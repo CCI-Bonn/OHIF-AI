@@ -41,7 +41,7 @@ awk '
     key = $0
     sub(/:[[:space:]]*$/, "", key)
     gsub(/"/, "", key)
-    interesting = (key ~ /@cornerstonejs\//)
+    interesting = (key ~ /@cornerstonejs\// || key ~ /^dcmjs@/ || key ~ /^@kitware\/vtk\.js@/)
     next
   }
   # First version field inside an entry we care about.

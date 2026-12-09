@@ -14,9 +14,9 @@ torch==2.8.0
 uvicorn==0.34.0
 pydantic==2.7.0
 pydantic-settings==2.2.1
-python-dotenv==1.0.1
+python-dotenv==1.2.2
 fastapi==0.115.12
-python-multipart==0.0.22
+python-multipart==0.0.31
 httpx==0.27.0
 schedule==1.2.1
 dicomweb-client[gcp]==0.59.1
@@ -25,7 +25,7 @@ expiringdict==1.2.2
 expiring_dict==1.1.0
 cachetools==5.3.3
 watchdog==4.0.0
-pydicom==2.4.4
+pydicom==2.4.5
 pydicom-seg==0.4.1
 pynetdicom==2.0.2
 pynrrd==1.1.1
@@ -35,12 +35,12 @@ einops==0.7.0
 pyyaml==6.0.1
 filelock==3.20.3
 passlib==1.7.4
-pyjwt==2.8.0
+pyjwt==2.15.0
 bcrypt==4.1.2
 shapely==2.0.4
-requests==2.32.4
+requests==2.33.0
 requests-toolbelt==1.0.0
-urllib3==2.6.3
+urllib3==2.8.0
 scikit-learn
 scipy
 google-auth==2.29.0

@@ -13,12 +13,14 @@ const _getDisplaySetsFromSeries = (instances, servicesManager, extensionManager)
   const dataSource = extensionManager.getActiveDataSource()[0];
   return instances.map(instance => {
     const { Modality, SOPInstanceUID } = instance;
-    const { SeriesDescription = 'PDF', MIMETypeOfEncapsulatedDocument } = instance;
+    const { SeriesDescription = 'PDF' } = instance;
     const { SeriesNumber, SeriesDate, SeriesInstanceUID, StudyInstanceUID, SOPClassUID } = instance;
     const pdfUrl = dataSource.retrieve.directURL({
       instance,
       tag: 'EncapsulatedDocument',
-      defaultType: MIMETypeOfEncapsulatedDocument || 'application/pdf',
+      // Always application/pdf: the instance's MIMETypeOfEncapsulatedDocument is untrusted and
+      // becomes the Blob type of a same-origin blob: URL (GHSA-xwgp-w3pj-q5h3, DOM XSS via text/html).
+      defaultType: 'application/pdf',
       singlepart: 'pdf',
     });
 
