@@ -1712,6 +1712,17 @@ class BasicInferTask(InferTask):
                     logger.info(f"[timing] reader.Execute (pixel read): {time.time()-_t_exec:.3f}s")
         
 
+        def _load_sitk_img():
+            # The img_np cache levels above (memory + disk) skip reader.Execute,
+            # leaving img=None. Consumers that need the SimpleITK image itself
+            # (SAM2/SAM3 init_state, VoxTell reorientation) load it on demand.
+            _t_exec = time.time()
+            _reader = sitk.ImageSeriesReader()
+            _reader.SetFileNames(_reader.GetGDCMSeriesFileNames(dicom_dir))
+            _img = _reader.Execute()
+            logger.info(f"[timing] reader.Execute (on-demand, img_np cache hit): {time.time()-_t_exec:.3f}s")
+            return _img
+
         before_nnInter = time.time()
         logger.info(f"Before nnInter: {before_nnInter-begin} secs")
         if nnInter:
@@ -2223,6 +2234,8 @@ class BasicInferTask(InferTask):
                             ) from conn_err
 
             if len(data['texts'])==1 and data['texts'][0]!='' and data['texts'][0]!={}:
+                if img is None:
+                    img = _load_sitk_img()
                 orig_orient = sitk.DICOMOrientImageFilter_GetOrientationFromDirectionCosines(
                     img.GetDirection()
                 )
@@ -2665,6 +2678,8 @@ class BasicInferTask(InferTask):
             result_json["neg_points"] = copy.deepcopy(data["neg_points"]) if data["neg_points"] else []
             result_json["pos_boxes"] = copy.deepcopy(data["pos_boxes"]) if data["pos_boxes"] else []
             
+            if img is None:
+                img = _load_sitk_img()
             len_z = img.GetSize()[2]
             len_y = img.GetSize()[1]
             len_x = img.GetSize()[0]
