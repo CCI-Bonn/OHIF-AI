@@ -420,26 +420,24 @@ Idle sessions are reaped after `NNINTER_SESSION_IDLE_TIMEOUT` (default 10 minute
 
 If you use OHIF-AI in your research, please cite:
 
-**OHIF-SAM2:**
+**OHIF-AI:**
 ```bibtex
-@INPROCEEDINGS{10981119,
-  author={Cho, Jaeyoung and Rastogi, Aditya and Liu, Jingyu and Schlamp, Kai and Vollmuth, Philipp},
-  booktitle={2025 IEEE 22nd International Symposium on Biomedical Imaging (ISBI)}, 
-  title={OHIF -SAM2: Accelerating Radiology Workflows with Meta Segment Anything Model 2}, 
-  year={2025},
-  volume={},
-  number={},
-  pages={1-5},
-  keywords={Image segmentation;Limiting;Grounding;Foundation models;Biological system modeling;Radiology;Biomedical imaging;Web-Based Medical Imaging;Foundation Model;Segmentation;Artificial Intelligence},
-  doi={10.1109/ISBI60581.2025.10981119}
+@misc{cho2026promptableinteractivesegmentation3d,
+  title={Promptable interactive segmentation for 3D tumour delineation: a systematic benchmark and international multi-reader study},
+  author={Jaeyoung Cho and Aditya Rastogi and Jingyu Liu and Martha Foltyn-Dumitru and Gianluca Brugnara and Vincent Zhu and Eric Lin and Dongjun Lee and Matthias A. Fink and Ioana Hutuca and Suyon Chang and Ji Eun Park and Harry Marshall and Yoojin Nam and Yae Won Park and Fabian Bauer and Amine Korchi and Denise Bernhardt and Alexander Radbruch and Kai Schlamp and Klaus H. Maier-Hein and William R. Polkinghorn and Fabian Isensee and Philipp Vollmuth},
+  year={2026},
+  eprint={2612.19190},
+  archivePrefix={arXiv},
+  primaryClass={cs.CV},
+  url={https://arxiv.org/abs/2612.19190}
 }
 ```
 
 **nnInteractive:**
 ```bibtex
-@misc{isensee2025nninteractiveredefining3dpromptable,
-  title={nnInteractive: Redefining 3D Promptable Segmentation}, 
-  author={Fabian Isensee and Maximilian Rokuss and Lars Krämer and Stefan Dinkelacker and Ashis Ravindran and Florian Stritzke and Benjamin Hamm and Tassilo Wald and Moritz Langenberg and Constantin Ulrich and Jonathan Deissler and Ralf Floca and Klaus Maier-Hein},
+@misc{isensee2025nninteractiveuniversal3dsegmentation,
+  title={nnInteractive: universal 3D segmentation from intuitive 2D prompts},
+  author={Fabian Isensee and Maximilian Rokuss and Lars Krämer and Benjamin Hamm and Kris Dreher and Stefan Dinkelacker and Moritz Langenberg and Constantin Ulrich Harsy and Jonathan Deissler and Yannick Kirchhoff and Karol Gotkowski and Dimitri Koslov and Jaeyoung Cho and Philipp Vollmuth and Ralf Floca and Klaus Maier-Hein},
   year={2025},
   eprint={2503.08373},
   archivePrefix={arXiv},
@@ -498,7 +496,7 @@ If you use OHIF-AI in your research, please cite:
 ```
 
 **Papers:**
-- [OHIF-SAM2 (IEEE ISBI 2025)](https://ieeexplore.ieee.org/document/10981119)
+- [OHIF-AI (arXiv)](https://arxiv.org/abs/2612.19190)
 - [nnInteractive (arXiv)](https://arxiv.org/abs/2503.08373)
 - [SAM2 (arXiv)](https://arxiv.org/abs/2408.00714)
 - [MedSAM2 (arXiv)](https://arxiv.org/abs/2504.03600)
