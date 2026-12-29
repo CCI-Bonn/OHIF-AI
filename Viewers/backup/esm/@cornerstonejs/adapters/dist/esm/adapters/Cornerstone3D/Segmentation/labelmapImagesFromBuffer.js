@@ -39,10 +39,14 @@ const RLE_LOSSLESS = '1.2.840.10008.1.2.5';
 // OHIF-AI: fast path for the common DICOM-SEG layout: uncompressed 1-bit BINARY frames in the source
 // images' own orientation. Returns null for anything else, and the original loader below handles it.
 //
-// Same output as the original loader (same layers, same voxels), but it reads the packed bits
-// directly, skipping empty bytes, instead of expanding every frame to one byte per voxel; it indexes
-// the frames once instead of searching them for every segment/slice pair; and it packs overlapping
-// segments into layers in a single pass instead of restarting when it meets the first overlap.
+// It does not return labelMapImages. It returns each segment's non-empty frames, still packed, as
+// `segmentFrames`, and buildBlocksFromSegmentFrames writes them straight into per-segment blocks with
+// `writeFrame`. That saves creating full-length layers only to cut them up again.
+// `createLabelMapImages()` still builds the original loader's layers, voxel for voxel, on demand.
+//
+// It reads the packed bits directly, skipping empty bytes, instead of expanding every frame to one
+// byte per voxel; it indexes the frames once instead of searching them for every segment/slice pair;
+// and it finds overlapping segments in a single pass.
 //
 // Centroids differ in two cases, both on purpose: non-square images (the original divides by Rows
 // where it needs Columns) and segments without voxels (the original returns NaN; omitted here).
@@ -84,29 +88,26 @@ async function loadPackedBinarySegmentation({ multiframe, transferSyntaxUID, ref
     framesBySegment[segmentIndex].set(imageIndex, frame * frameStride);
   }
 
-  // Pass 2: put each segment in the first layer it does not overlap, and write its voxels there.
+  // Pass 2: give each segment to the first layer it does not overlap, and measure its centroid.
   const layers = [];
+  const segmentFrames = new Map();
   const segmentsOnFrame = [];
   const centroids = new Map();
   for (let segmentIndex = 1; segmentIndex <= segmentCount; segmentIndex++) {
     const frames = [];
     for (const [imageIndex, offset] of framesBySegment[segmentIndex]) {
       const bits = packed.subarray(offset, offset + frameBytes);
-      if (bits.some(byte => byte !== 0)) {
+      if (!isEmptyFrame(bits)) {
         frames.push({ imageIndex, bits });
       }
     }
-    let layer = layers.find(({ occupied }) => !frames.some(({ imageIndex, bits }) => {
-      const taken = occupied[imageIndex];
-      return taken && bits.some((byte, i) => (byte & taken[i]) !== 0);
-    }));
+    segmentFrames.set(segmentIndex, frames);
+    let layer = layers.find(({ occupied }) => !frames.some(({ imageIndex, bits }) => occupied[imageIndex] && framesOverlap(bits, occupied[imageIndex])));
     if (!layer) {
-      layer = {
-        images: referencedImageIds.map(imageId => imageLoader.createAndCacheDerivedLabelmapImage(imageId)),
-        occupied: []
-      };
+      layer = { segments: [], occupied: [] };
       layers.push(layer);
     }
+    layer.segments.push(segmentIndex);
 
     const total = { count: 0, x: 0, y: 0, z: 0, world: [0, 0, 0] };
     for (const { imageIndex, bits } of frames) {
@@ -114,11 +115,11 @@ async function loadPackedBinarySegmentation({ multiframe, transferSyntaxUID, ref
       layer.occupied[imageIndex] = taken ? bits.map((byte, i) => byte | taken[i]) : bits;
       (segmentsOnFrame[imageIndex] ||= []).push(segmentIndex);
 
-      const sums = writePackedFrame(bits, layer.images[imageIndex].getPixelData(), segmentIndex, Columns);
       const plane = metadataProvider.get('imagePlaneModule', referencedImageIds[imageIndex]);
       if (!plane?.rowCosines) {
         continue;
       }
+      const sums = sumPackedFrame(bits, Columns);
       total.count += sums.count;
       total.x += sums.x;
       total.y += sums.y;
@@ -140,12 +141,42 @@ async function loadPackedBinarySegmentation({ multiframe, transferSyntaxUID, ref
     // Let the browser repaint between segments.
     await new Promise(resolve => setTimeout(resolve, 0));
   }
+
+  const firstLayerImageIndices = layers.map(({ occupied }) => occupied.findIndex(Boolean)).filter(index => index >= 0);
   return {
-    labelMapImages: layers.map(({ images }) => images),
+    referencedImageIds,
+    segmentFrames,
+    writeFrame: writePackedFrame,
+    firstSegmentedImageIndex: firstLayerImageIndices[0],
+    createLabelMapImages: () => layers.map(({ segments }) => {
+      const images = referencedImageIds.map(imageId => imageLoader.createAndCacheDerivedLabelmapImage(imageId));
+      segments.forEach(segmentIndex => segmentFrames.get(segmentIndex).forEach(({ imageIndex, bits }) => {
+        writePackedFrame(bits, images[imageIndex].getPixelData(), segmentIndex);
+      }));
+      return images;
+    }),
     segmentsOnFrame,
     centroids,
     overlappingSegments: layers.length > 1
   };
+}
+
+// Plain loops: these run over every byte of the SEG, where callbacks are several times slower.
+function isEmptyFrame(bits) {
+  for (let i = 0; i < bits.length; i++) {
+    if (bits[i] !== 0) {
+      return false;
+    }
+  }
+  return true;
+}
+function framesOverlap(a, b) {
+  for (let i = 0; i < a.length; i++) {
+    if ((a[i] & b[i]) !== 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Bytes from the start of one packed frame to the next, or undefined when frames do not start on a
@@ -167,12 +198,8 @@ function getFrameStride(length, sliceLength, frameCount) {
   return sliceLength % 8 === 0 && length >= frameBytes * frameCount ? frameBytes : undefined;
 }
 
-// Writes `value` for every set bit (least significant bit first) and returns the voxel count and the
-// column/row sums needed for the centroid.
-function writePackedFrame(bits, target, value, Columns) {
-  let count = 0;
-  let x = 0;
-  let y = 0;
+// Writes `value` for every set bit, least significant bit first.
+function writePackedFrame(bits, target, value) {
   for (let i = 0; i < bits.length; i++) {
     const byte = bits[i];
     if (byte === 0) {
@@ -181,6 +208,24 @@ function writePackedFrame(bits, target, value, Columns) {
     for (let bit = 0, index = i * 8; bit < 8 && index < target.length; bit++, index++) {
       if (byte >> bit & 1) {
         target[index] = value;
+      }
+    }
+  }
+}
+
+// Returns the number of set bits and the sums of their columns and rows.
+function sumPackedFrame(bits, Columns) {
+  let count = 0;
+  let x = 0;
+  let y = 0;
+  for (let i = 0; i < bits.length; i++) {
+    const byte = bits[i];
+    if (byte === 0) {
+      continue;
+    }
+    for (let bit = 0; bit < 8; bit++) {
+      if (byte >> bit & 1) {
+        const index = i * 8 + bit;
         const column = index % Columns;
         count++;
         x += column;
