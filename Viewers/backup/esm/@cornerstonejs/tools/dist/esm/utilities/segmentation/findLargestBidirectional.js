@@ -1,6 +1,9 @@
 import { vec3 } from 'gl-matrix';
 import { createIsInSegment, isLineInSegment } from './isLineInSegment';
 const EPSILON = 1e-2;
+// OHIF-AI: accept a short axis within 5 degrees of perpendicular. Upstream allows about 0.6 degrees,
+// which few pairs of contour points meet on small segments, so the width is missed or too small.
+const MAX_MINOR_AXIS_DOT = Math.sin((5 * Math.PI) / 180);
 export default function findLargestBidirectional(contours, segVolumeId, segment) {
     const { sliceContours } = contours;
     const { segmentIndex, containedSegmentIndices } = segment;
@@ -65,7 +68,7 @@ export function createBidirectionalForSlice(sliceContour, isInSegment, currentMa
             }
             const delta = vec3.sub(vec3.create(), point1, point2);
             const dot = Math.abs(vec3.dot(delta, unitMajor)) / Math.sqrt(distance2);
-            if (dot > EPSILON) {
+            if (dot > MAX_MINOR_AXIS_DOT) {
                 continue;
             }
             if (!isInSegment.testCenter(point1, point2)) {
