@@ -47,7 +47,7 @@ import {
 } from './utils/aiReadiness';
 import { watchAiVolumeReadiness, watchAiClientDownload } from './utils/aiReadinessVolumeWatch';
 import { perf, installPerfHandle, setBlockStatsProvider, leakRetain } from './utils';
-import { summarizeBlocks, describeBlocks, blockIndexForSegment, replaceBlockAt, appendBlock, flattenBlocks, flipIndex, withoutBlockAt, blockContains, clampRange, snapRangeToGrid, shouldShrinkBlock, sourceRangeForWorking, writeMaskSliceInPlace, fullMaskSliceExtent, blocksArePerSegment, MIN_BLOCK_SLICES, BLOCK_GRID_SLICES, BLOCK_SHRINK_FACTOR } from './utils/labelmapBlocks';
+import { summarizeBlocks, describeBlocks, blockIndexForSegment, replaceBlockAt, appendBlock, flattenBlocks, flipIndex, withoutBlockAt, blockContains, clampRange, snapRangeToGrid, shouldShrinkBlock, sourceRangeForWorking, writeMaskSliceInPlace, fullMaskSliceExtent, MIN_BLOCK_SLICES, BLOCK_GRID_SLICES, BLOCK_SHRINK_FACTOR } from './utils/labelmapBlocks';
 // Separate: LabelmapBlock is a type, and isolatedModules requires type-only imports be marked so
 // the transpiler can erase them without resolving the module.
 import type { LabelmapBlock } from './utils/labelmapBlocks';
@@ -1926,13 +1926,20 @@ const commandsModule = ({
           // segmentation held more than one block, i.e. after any nnInteractive segment), and
           // nnInteractive can in turn append to a segmentation SAM2 started.
           //
-          // Taken whenever nothing is SHARED: no labelmap yet, or every existing segment owns a
-          // block. Only a genuine shared single layer (several segments as different values in one
-          // block) still takes the flat write further down.
+          // Taken unless the TARGET segment already keeps an AI mask inside a layer it shares
+          // with other segments (the old single-layer SAM2 layout): giving it a block then would
+          // strand its previous voxels in that layer, so those still take the flat write below.
+          //
+          // The other segments need no check. "New segment" adds an EMPTY segment entry before any
+          // inference runs, so a block-less segment is the normal starting state here, not a sign
+          // of a shared layer — and cornerstone binds every block-less segment to the primary
+          // layer by default, so appending a block never unbinds one.
           const _srcLen = imageIds.length;
-          const _perSegmentLayout =
-            segImageIds.length === 0 ||
-            blocksArePerSegment(existingBlocks, Object.keys(existingSegments).map(Number));
+          const _targetOwnsBlock = blockIndexForSegment(existingBlocks, segmentNumber) >= 0;
+          const _targetHasSharedMask =
+            !_targetOwnsBlock &&
+            (existingSegments[segmentNumber] as any)?.cachedStats?.algorithmName !== undefined;
+          const _perSegmentLayout = segImageIds.length === 0 || !_targetHasSharedMask;
           if (_perSegmentLayout) {
             // The server returns one full mask slice per series slice, in WORKING order.
             const _extent = fullMaskSliceExtent(new_arrayBuffer, _srcLen);
@@ -2027,10 +2034,10 @@ const commandsModule = ({
             // None of it is visible on screen: generateSegmentation scans raw pixelData for
             // non-zero values and maps them by referencedImageId, so the strays reach the export.
             //
-            // The block-per-segment write above handles every layout where each segment owns its
-            // block. What reaches this guard is the remainder: several blocks of which at least
-            // one segment owns none (or a z-cropped block shared between segments), where there
-            // is neither a block to replace nor a safe place to append. Decline rather than corrupt.
+            // The block-per-segment write above handles everything except a target segment whose
+            // existing AI mask lives in a layer shared with other segments. That is only writable
+            // here when the segmentation is a single full-series layer; with several blocks, or a
+            // z-cropped one, there is no safe way to clear and rewrite it. Decline, not corrupt.
             //
             // `existingBlocks` is the describeBlocks result captured when the existing segmentation
             // was matched, reused here so the layout is read exactly once.

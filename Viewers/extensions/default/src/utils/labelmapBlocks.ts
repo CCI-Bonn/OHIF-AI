@@ -254,30 +254,6 @@ export function fullMaskSliceExtent(
   return { sliceLen, w0, w1 };
 }
 
-/**
- * Is this a block-per-segment layout — does every listed segment own a block of its own?
- *
- * That is what nnInteractive and a reloaded DICOM-SEG produce, and the only layout a new segment
- * can simply be APPENDED to. False for a shared single layer (several segments stored as different
- * values in one block), where appending a block would leave the other segments unbound.
- * Vacuously true for no blocks / no segments: nothing is shared yet.
- */
-export function blocksArePerSegment(blocks: LabelmapBlock[], segmentIndices: number[]): boolean {
-  const owners = new Set<number>();
-  for (const b of blocks) {
-    if (owners.has(b.segmentIndex)) {
-      return false; // two blocks claiming one segment: not a layout we can reason about
-    }
-    owners.add(b.segmentIndex);
-  }
-  for (const s of segmentIndices) {
-    if (Number.isFinite(s) && s > 0 && !owners.has(s)) {
-      return false;
-    }
-  }
-  return true;
-}
-
 /** Does this block cover the whole working range [w0, w1)? */
 export function blockContains(block: LabelmapBlock, w0: number, w1: number): boolean {
   return w0 >= block.z0 && w1 <= block.z0 + block.imageIds.length;
