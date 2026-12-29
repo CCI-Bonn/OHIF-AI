@@ -17,7 +17,10 @@ import {
 import { PubSubService, Types as OHIFTypes } from '@ohif/core';
 import i18n from '@ohif/i18n';
 import { easeInOutBell, easeInOutBellRelative } from '../../utils/transitions';
-import { buildOverlappingSegLayers } from '../../utils/buildOverlappingSegLayers';
+import {
+  buildBlocksFromSegmentFrames,
+  buildOverlappingSegLayers,
+} from '../../utils/buildOverlappingSegLayers';
 import { mapROIContoursToRTStructData } from './RTSTRUCT/mapROIContoursToRTStructData';
 import { SegmentationRepresentations } from '@cornerstonejs/tools/enums';
 import { addColorLUT } from '@cornerstonejs/tools/segmentation/addColorLUT';
@@ -404,13 +407,15 @@ class SegmentationService extends PubSubService {
   ): Promise<string> {
     const { type } = options;
     let { segmentationId } = options;
-    const { labelMapImages } = segDisplaySet;
+    // The adapter returns either packed per-segment frames (fast path) or full-length layers.
+    const { segmentFrames, createLabelMapImages } = segDisplaySet;
+    let { labelMapImages } = segDisplaySet;
 
     if (type !== LABELMAP) {
       throw new Error('Only labelmap type is supported for SEG display sets right now');
     }
 
-    if (!labelMapImages || !labelMapImages.length) {
+    if (!segmentFrames && !labelMapImages?.length) {
       throw new Error('SEG reading failed');
     }
 
@@ -427,15 +432,6 @@ class SegmentationService extends PubSubService {
     }
 
     const imageIds = images.map(image => image.imageId);
-    const derivedImages = labelMapImages?.flat();
-    const derivedImageIds = derivedImages.map(image => image.imageId);
-
-    segDisplaySet.images = derivedImages.map(image => ({
-      ...image,
-      ...metaData.get('instance', image.referencedImageId),
-    }));
-
-    segDisplaySet.imageIds = derivedImageIds;
 
     // We should parse the segmentation as separate slices to support overlapping segments.
     // This parsing should occur in the CornerstoneJS library adapters.
@@ -490,16 +486,50 @@ class SegmentationService extends PubSubService {
       /* diagnostic only */
     }
 
-    const overlappingLayers = await buildOverlappingSegLayers({
+    const blockOptions = {
       segmentationId,
-      labelMapImages,
       sourceImageIds: imageIds as string[],
       sortedMatchesDisplay: _sortedMatchesDisplay,
       segmentIndices: (segDisplaySet.segMetadata?.data ?? [])
         .map(data => Number(data?.SegmentNumber))
         .filter(index => Number.isFinite(index) && index > 0),
       createDerivedImages: ids => imageLoader.createAndCacheDerivedLabelmapImages(ids),
-    });
+    };
+
+    // Frames are indexed by the adapter's image list. For a multi-frame source that has one entry per
+    // frame while `imageIds` has one per instance, so only use them when the two lists agree.
+    const framesMatchImageIds =
+      segmentFrames &&
+      segDisplaySet.referencedImageIds.length === imageIds.length &&
+      segDisplaySet.referencedImageIds.every((id, i) => id === imageIds[i]);
+
+    let overlappingLayers = framesMatchImageIds
+      ? await buildBlocksFromSegmentFrames({
+          ...blockOptions,
+          segmentFrames,
+          writeFrame: segDisplaySet.writeFrame,
+          firstSegmentedImageIndex: segDisplaySet.firstSegmentedImageIndex,
+        })
+      : null;
+    if (!overlappingLayers) {
+      labelMapImages ??= createLabelMapImages();
+      overlappingLayers = await buildOverlappingSegLayers({ ...blockOptions, labelMapImages });
+    }
+    // These keep the whole SEG file in memory, and nothing needs them once the blocks exist.
+    delete segDisplaySet.segmentFrames;
+    delete segDisplaySet.createLabelMapImages;
+
+    // Built from frames: the blocks are the only images there are.
+    const derivedImages =
+      labelMapImages?.flat() ?? overlappingLayers.allImageIds.map(id => cache.getImage(id));
+    const derivedImageIds = derivedImages.map(image => image.imageId);
+
+    segDisplaySet.images = derivedImages.map(image => ({
+      ...image,
+      ...metaData.get('instance', image.referencedImageId),
+    }));
+
+    segDisplaySet.imageIds = derivedImageIds;
 
     let firstSegmentedSliceImageId = overlappingLayers?.firstSegmentedSliceImageId ?? null;
     if (!overlappingLayers) {

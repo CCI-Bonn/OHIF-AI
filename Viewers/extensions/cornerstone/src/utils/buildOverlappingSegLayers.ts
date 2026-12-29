@@ -296,6 +296,131 @@ export async function buildOverlappingSegLayers({
     }
   }
 
+  return assembleBlocks({
+    segmentationId,
+    sourceImageIds,
+    sortedMatchesDisplay,
+    maxSegmentIndex,
+    sourceExtents,
+    segmentExtents,
+    blocksBySegment,
+    splitBlockOffsets,
+    firstSegmentedSliceImageId,
+    createDerivedImages,
+  });
+}
+
+/** One segment's mask on one source slice, still bit-packed as stored in the SEG. */
+interface SegmentFrame {
+  imageIndex: number;
+  bits: Uint8Array;
+}
+
+/**
+ * Same result as buildOverlappingSegLayers, but built directly from the SEG's packed frames, so no
+ * full-length layers are created or scanned. Used when the adapter's fast path could read the file.
+ *
+ * Returns null when segment 1 is the only one, which keeps the legacy flat representation.
+ */
+export async function buildBlocksFromSegmentFrames({
+  segmentationId,
+  segmentFrames,
+  writeFrame,
+  firstSegmentedImageIndex,
+  sourceImageIds,
+  sortedMatchesDisplay = null,
+  segmentIndices = [],
+  createDerivedImages,
+}: {
+  segmentationId: string;
+  segmentFrames: Map<number, SegmentFrame[]>;
+  writeFrame: (bits: Uint8Array, target: ArrayLike<number>, value: number) => void;
+  /** Index into sourceImageIds; undefined when the SEG has no voxels. */
+  firstSegmentedImageIndex?: number;
+  sourceImageIds: string[];
+  sortedMatchesDisplay?: boolean | null;
+  segmentIndices?: number[];
+  createDerivedImages: (sourceImageIds: string[]) => Promise<SegLayerImage[]> | SegLayerImage[];
+}): Promise<OverlappingSegLayerResult | null> {
+  const maxSegmentIndex = Math.max(
+    0,
+    ...segmentIndices.filter(index => Number.isFinite(index) && index > 0),
+    ...Array.from(segmentFrames.keys()).filter(index => segmentFrames.get(index).length > 0)
+  );
+  if (maxSegmentIndex <= 1) {
+    return null;
+  }
+
+  const segmentExtents = new Map<number, { lo: number; hi: number }>();
+  const blocksBySegment = new Map<number, SegLayerImage[]>();
+  const splitBlockOffsets = new Map<number, number>();
+  for (const [segmentIndex, frames] of segmentFrames) {
+    if (!frames.length) {
+      continue;
+    }
+    let lo = Infinity;
+    let hi = -1;
+    for (const { imageIndex } of frames) {
+      lo = Math.min(lo, imageIndex);
+      hi = Math.max(hi, imageIndex);
+    }
+    segmentExtents.set(segmentIndex, { lo, hi });
+
+    const range = segmentBlockRange(lo, hi, sourceImageIds.length, sortedMatchesDisplay);
+    const blockImages = await createDerivedImages(
+      sourceImageIds.slice(range.sliceStart, range.sliceEnd)
+    );
+    for (const { imageIndex, bits } of frames) {
+      const { voxelManager } = blockImages[imageIndex - range.sliceStart];
+      const scalarData = voxelManager.getScalarData();
+      writeFrame(bits, scalarData, segmentIndex);
+      voxelManager.setScalarData?.(scalarData);
+    }
+    blocksBySegment.set(segmentIndex, blockImages);
+    splitBlockOffsets.set(segmentIndex, range.sliceStart);
+  }
+
+  return assembleBlocks({
+    segmentationId,
+    sourceImageIds,
+    sortedMatchesDisplay,
+    maxSegmentIndex,
+    // Every frame is written, so nothing can be dropped between source and block.
+    sourceExtents: segmentExtents,
+    segmentExtents,
+    blocksBySegment,
+    splitBlockOffsets,
+    firstSegmentedSliceImageId: sourceImageIds[firstSegmentedImageIndex] ?? null,
+    createDerivedImages,
+  });
+}
+
+/** Turns per-segment images into the multi-block representation. Shared by both builders. */
+async function assembleBlocks({
+  segmentationId,
+  sourceImageIds,
+  sortedMatchesDisplay,
+  maxSegmentIndex,
+  sourceExtents,
+  segmentExtents,
+  blocksBySegment,
+  splitBlockOffsets,
+  firstSegmentedSliceImageId,
+  createDerivedImages,
+}: {
+  segmentationId: string;
+  sourceImageIds: string[];
+  sortedMatchesDisplay: boolean | null;
+  maxSegmentIndex: number;
+  sourceExtents: Map<number, { lo: number; hi: number }>;
+  segmentExtents: Map<number, { lo: number; hi: number }>;
+  blocksBySegment: Map<number, SegLayerImage[]>;
+  splitBlockOffsets: Map<number, number>;
+  firstSegmentedSliceImageId: string | null;
+  createDerivedImages: (sourceImageIds: string[]) => Promise<SegLayerImage[]> | SegLayerImage[];
+}): Promise<OverlappingSegLayerResult> {
+  const sliceCount = sourceImageIds.length;
+
   // Segments declared in metadata but absent from pixels get an explicit empty extent, so the
   // block-assembly loop below has one uniform source of truth to consult.
   for (let segmentIndex = 1; segmentIndex <= maxSegmentIndex; segmentIndex++) {
