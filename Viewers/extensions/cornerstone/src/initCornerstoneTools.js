@@ -148,11 +148,16 @@ export default function initCornerstoneTools(configuration = {}) {
       ...annotationStyle,
     },
     // Thicker line for the nnInteractive scribble prompt so it's easier to see/draw.
-    // Tool-specific style wins over `global` (see ToolStyle._getToolStyle), so only the
-    // scribble is affected — other annotations keep the global 1.5 lineWidth.
+    // Tool-specific style wins over `global` (see ToolStyle._getToolStyle), so other
+    // annotations keep the global 1.5 lineWidth.
     PlanarFreehandROI2: {
       ...(defaultStyles.PlanarFreehandROI2 || {}),
       lineWidth: '4',
+    },
+    // Freehand measurement line, slightly thicker than the global default.
+    PlanarFreehandROI: {
+      ...(defaultStyles.PlanarFreehandROI || {}),
+      lineWidth: '2',
     },
   });
 }

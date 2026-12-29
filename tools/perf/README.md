@@ -303,4 +303,4 @@ a passing grep would prove nothing.
 For a stronger, marker-free check, compare each file under `Viewers/backup/esm/` byte-for-byte
 against the matching `sourcesContent` entry in the shipped `.js.map` files. Note that
 `removeLabelmapFromElement.js` is orphaned in the currently installed cornerstone version (nothing
-imports it), so 31 of the 32 overrides is the expected full-pass result.
+imports it), so 32 of the 33 overrides is the expected full-pass result.
