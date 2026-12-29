@@ -51,6 +51,12 @@ function _createMultiframeSegmentationFromReferencedImages(images, metadata, opt
   // Fixed upstream in cornerstone3D #2611; drop this override once past it.
   const sharedGroups = multiframe.SharedFunctionalGroupsSequence;
   sharedGroups.PixelMeasuresSequence || (sharedGroups.PixelMeasuresSequence = {});
+  // OHIF hands over a scalar 1 when the source has no spacing; never write that
+  // placeholder out as if it had been measured.
+  const { PixelMeasuresSequence: pixelMeasures } = sharedGroups;
+  if (!Array.isArray(pixelMeasures) && !(pixelMeasures.PixelSpacing?.length === 2)) {
+    delete pixelMeasures.PixelSpacing;
+  }
   if (isSingleNonMultiFrame) {
     // The one slice was duplicated above, so the normalizer measured a slice
     // distance of 0. Use the source's own thickness, or leave it out.
