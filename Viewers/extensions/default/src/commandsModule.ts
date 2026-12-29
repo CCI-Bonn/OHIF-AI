@@ -47,7 +47,7 @@ import {
 } from './utils/aiReadiness';
 import { watchAiVolumeReadiness, watchAiClientDownload } from './utils/aiReadinessVolumeWatch';
 import { perf, installPerfHandle, setBlockStatsProvider, leakRetain } from './utils';
-import { summarizeBlocks, describeBlocks, blockIndexForSegment, replaceBlockAt, appendBlock, flattenBlocks, flipIndex, withoutBlockAt, blockContains, clampRange, snapRangeToGrid, shouldShrinkBlock, sourceRangeForWorking, writeMaskSliceInPlace, MIN_BLOCK_SLICES, BLOCK_GRID_SLICES, BLOCK_SHRINK_FACTOR } from './utils/labelmapBlocks';
+import { summarizeBlocks, describeBlocks, blockIndexForSegment, replaceBlockAt, appendBlock, flattenBlocks, flipIndex, withoutBlockAt, blockContains, clampRange, snapRangeToGrid, shouldShrinkBlock, sourceRangeForWorking, writeMaskSliceInPlace, fullMaskSliceExtent, blocksArePerSegment, MIN_BLOCK_SLICES, BLOCK_GRID_SLICES, BLOCK_SHRINK_FACTOR } from './utils/labelmapBlocks';
 // Separate: LabelmapBlock is a type, and isolatedModules requires type-only imports be marked so
 // the transpiler can erase them without resolving the module.
 import type { LabelmapBlock } from './utils/labelmapBlocks';
@@ -1836,12 +1836,14 @@ const commandsModule = ({
               existingSegments = activeSegmentation.segments || {};
               segmentationId = activeSegmentation.segmentationId;
               // allImageIds preserves all blocks; imageIds is reverted to block1 by syncLegacyLabelmapData
-              segImageIds = activeSegmentation.representationData.Labelmap.allImageIds
-                ?? activeSegmentation.representationData.Labelmap.imageIds;
-              existingBlocks = describeBlocks(
-                activeSegmentation.representationData.Labelmap,
-                imageIds.length
-              );
+              // Read the layout from LIVE state: `activeSegmentation` was captured before the
+              // request, and cornerstone deep-clones segmentation state on every mutation, so a
+              // block added or released while the request was in flight is invisible through it.
+              const _liveLabelmap: any =
+                csToolsSegmentation.state.getSegmentation(segmentationId)?.representationData?.Labelmap
+                ?? activeSegmentation.representationData.Labelmap;
+              segImageIds = _liveLabelmap.allImageIds ?? _liveLabelmap.imageIds ?? [];
+              existingBlocks = describeBlocks(_liveLabelmap, imageIds.length);
               if (perf.enabled) _lastLabelmapCtx = { segmentationId, sourceCount: imageIds.length };
               existing = true;
             }
@@ -1849,6 +1851,11 @@ const commandsModule = ({
           
           let merged_derivedImages = [];
           let z_range = [];
+          // Set by the block-per-segment write: the next block list, the images it drops, and the
+          // mask's working-order extent.
+          let _nextBlocks: LabelmapBlock[] | null = null;
+          let _orphanedImageIds: string[] = [];
+          let _blockSegZ: [number, number] | null = null;
           if(overlap){
           // unreachable: `overlap` is a const `false` in this command, so this branch never runs.
           // Mirror of the dead branch in nninter. Kept only as the historical multi-layer variant;
@@ -1913,31 +1920,94 @@ const commandsModule = ({
           }
           merged_derivedImages = [...filteredDerivedImages, ...derivedImages_new]
         } else {
-          if (segImageIds.length == 0){
-            const _tCreate2 = Date.now();
-            let derivedImages_new = await imageLoader.createAndCacheDerivedLabelmapImages(imageIds);
-
-            if(flipped){
-              derivedImages_new.reverse();
+          // BLOCK-PER-SEGMENT WRITE. Each segment gets its own z-cropped block — the layout
+          // nnInteractive and a reloaded DICOM-SEG already use — so a SAM2 segment can sit next to
+          // segments made by either (this handler used to refuse outright as soon as the
+          // segmentation held more than one block, i.e. after any nnInteractive segment), and
+          // nnInteractive can in turn append to a segmentation SAM2 started.
+          //
+          // Taken whenever nothing is SHARED: no labelmap yet, or every existing segment owns a
+          // block. Only a genuine shared single layer (several segments as different values in one
+          // block) still takes the flat write further down.
+          const _srcLen = imageIds.length;
+          const _perSegmentLayout =
+            segImageIds.length === 0 ||
+            blocksArePerSegment(existingBlocks, Object.keys(existingSegments).map(Number));
+          if (_perSegmentLayout) {
+            // The server returns one full mask slice per series slice, in WORKING order.
+            const _extent = fullMaskSliceExtent(new_arrayBuffer, _srcLen);
+            if (!_extent) {
+              console.error(
+                `[sam2] refusing to write: a ${new_arrayBuffer.length}-byte mask cannot be cut ` +
+                `into ${_srcLen} equal slices for this series.`
+              );
+              uiNotificationService.show({
+                title: 'SAM2',
+                message: 'The returned mask does not match this series; nothing was written.',
+                type: 'error',
+                duration: 6000,
+              });
+              return;
             }
-            for (let i = 0; i < derivedImages_new.length; i++) {
-              const voxelManager = derivedImages_new[i]
-                .voxelManager as csTypes.IVoxelManager<number>;
-              let scalarData = voxelManager.getScalarData();
-              const sliceData = new_arrayBuffer.slice(i * scalarData.length, (i + 1) * scalarData.length);
-              if (sliceData.some(v => v === 1)){
-                voxelManager.setScalarData(sliceData.map(v => v === 1 ? segmentNumber : v));
-                if (flipped) {
-                  z_range.push(derivedImages_new.length - i - 1);
-                } else {
-                  z_range.push(i);
-                }
+            const { sliceLen: _sliceLen, w0: _m0, w1: _m1 } = _extent;
+            const _hasMask = _m0 >= 0;
+            // Same two ranges as nnInteractive: the mask's own (clamped) extent, and the
+            // grid-snapped room a fresh block reserves. An empty mask still needs a block — the
+            // segment must stay bound — but only the smallest legal one.
+            const [_bw0, _bw1] = _hasMask
+              ? clampRange(_m0, _m1, _srcLen, MIN_BLOCK_SLICES)
+              : clampRange(0, MIN_BLOCK_SLICES, _srcLen, MIN_BLOCK_SLICES);
+            const [_aw0, _aw1] = _hasMask
+              ? snapRangeToGrid(_bw0, _bw1, _srcLen, BLOCK_GRID_SLICES)
+              : [_bw0, _bw1];
+
+            // LRU-touch the live blocks so the allocation below cannot evict them.
+            for (const id of segImageIds) {
+              cache.getImage(id);
+            }
+            // imageIds are in DISPLAY order; a flipped series mirrors the working range onto them.
+            const _src = sourceRangeForWorking(_aw0, _aw1, _srcLen, flipped);
+            let _blockRefIds: string[] = imageIds.slice(_src.start, _src.end);
+            const _blockImages = await imageLoader.createAndCacheDerivedLabelmapImages(_blockRefIds);
+            if (_src.reverse) {
+              // Both lists flip together: they must stay index-aligned in working order.
+              _blockRefIds = _blockRefIds.slice().reverse();
+              _blockImages.reverse();
+            }
+            // `ai` indexes the block, `w = ai + _aw0` the full series (and the mask buffer).
+            // Written IN PLACE — see writeMaskSliceInPlace for why a fresh array is invisible in MPR.
+            for (let ai = 0; _hasMask && ai < _blockImages.length; ai++) {
+              const w = ai + _aw0;
+              if (w < _m0 || w >= _m1) continue;
+              const scalarData = (_blockImages[ai].voxelManager as csTypes.IVoxelManager<number>)
+                .getScalarData();
+              const sliceBytes = new_arrayBuffer.subarray(w * _sliceLen, (w + 1) * _sliceLen);
+              if (writeMaskSliceInPlace(scalarData, sliceBytes, segmentNumber)) {
+                z_range.push(flipIndex(w, _srcLen, flipped));
               }
             }
-            if(flipped){
-              derivedImages_new.reverse();
+
+            // SAM2 returns the segment's whole mask from all of its prompts, so a refine REPLACES
+            // the segment's block (same position: nothing is renumbered) and a new segment appends.
+            const _newBlock: LabelmapBlock = {
+              segmentIndex: segmentNumber,
+              z0: _aw0,
+              imageIds: _blockImages.map((img: any) => img.imageId),
+              referencedImageIds: _blockRefIds,
+            };
+            const _blockIdxForSeg = blockIndexForSegment(existingBlocks, segmentNumber);
+            _nextBlocks = !toolboxState.getRefineNew() && _blockIdxForSeg >= 0
+              ? replaceBlockAt(existingBlocks, _blockIdxForSeg, _newBlock)
+              : appendBlock(existingBlocks.filter(b => b.segmentIndex !== segmentNumber), _newBlock);
+            // Whatever the next representation no longer references is evicted after the swap.
+            const _keepIds = new Set(flattenBlocks(_nextBlocks));
+            _orphanedImageIds = flattenBlocks(existingBlocks).filter(id => !_keepIds.has(id));
+            if (_orphanedImageIds.length) {
+              // A deferred nnInteractive image write queued against the replaced block is dead work.
+              _pendingImageSync.get(segmentationId)?.delete(segmentNumber);
             }
-            merged_derivedImages = derivedImages_new
+            // Working-order extent, the space every reader of segZ0/segZ1 expects.
+            _blockSegZ = _hasMask ? [_m0, _m1] : [_aw0, _aw1];
           } else {
             // REFUSE TO WRITE INTO A SPARSE (multi-block, z-cropped) REPRESENTATION.
             //
@@ -1957,16 +2027,13 @@ const commandsModule = ({
             // None of it is visible on screen: generateSegmentation scans raw pixelData for
             // non-zero values and maps them by referencedImageId, so the strays reach the export.
             //
-            // Making this handler block-aware is a separate piece of work (nnInteractive's path
-            // already is). Until then it declines rather than corrupts. Falling through to the
-            // fresh full-series allocation above is NOT an option: that path emits a single
-            // full-series block holding only this segment, and buildMultiBlockLabelmapRepresentation
-            // would then bind EVERY segment to it — dropping the other segments' blocks from the
-            // representation entirely. That trades one silent corruption for another.
+            // The block-per-segment write above handles every layout where each segment owns its
+            // block. What reaches this guard is the remainder: several blocks of which at least
+            // one segment owns none (or a z-cropped block shared between segments), where there
+            // is neither a block to replace nor a safe place to append. Decline rather than corrupt.
             //
             // `existingBlocks` is the describeBlocks result captured when the existing segmentation
             // was matched, reused here so the layout is read exactly once.
-            const _srcLen = imageIds.length;
             const _multiBlockExisting =
               _srcLen > 0 &&
               // MORE THAN ONE BLOCK is enough on its own. The flat write is only ever well-defined
@@ -1982,8 +2049,8 @@ const commandsModule = ({
                 (existingBlocks.length === 0 && segImageIds.length !== _srcLen));
             if (_multiBlockExisting) {
               console.error(
-                `[sam2] refusing to write: segmentation "${segmentationId}" stores each segment in ` +
-                `its own labelmap block (${existingBlocks.length} block(s), lengths ` +
+                `[sam2] refusing to write: segmentation "${segmentationId}" mixes shared and ` +
+                `per-segment labelmap blocks (${existingBlocks.length} block(s), lengths ` +
                 `[${existingBlocks.map(b => b.imageIds.length).join(', ')}] against a ` +
                 `${_srcLen}-slice series). This handler writes the flat image list using ` +
                 `full-series indices, which would offset the mask and overwrite other segments.`
@@ -1991,10 +2058,8 @@ const commandsModule = ({
               uiNotificationService.show({
                 title: 'SAM2',
                 message:
-                  'SAM2 cannot edit this segmentation: it stores each segment in its own labelmap ' +
-                  'block, which SAM2 does not yet understand. Segmentations created by ' +
-                  'nnInteractive or loaded from a DICOM-SEG are stored this way. Start a new ' +
-                  'segmentation to use SAM2.',
+                  'SAM2 cannot edit this segmentation: its segments are stored in a mixed ' +
+                  'labelmap layout. Start a new segmentation to use SAM2.',
                 type: 'error',
                 duration: 6000,
               });
@@ -2031,10 +2096,12 @@ const commandsModule = ({
         }
           
                     
-          const derivedImageIds = merged_derivedImages.map(image => image.imageId);  
+          const derivedImageIds = _nextBlocks
+            ? flattenBlocks(_nextBlocks)
+            : merged_derivedImages.map(image => image.imageId);
           console.log(`Just after derivedImageIds: ${(Date.now() - start)/1000} Seconds`);
-          const _zMin = z_range.length > 0 ? Math.min(...z_range) : 0;
-          const _zMax = z_range.length > 0 ? Math.max(...z_range) + 1 : (merged_derivedImages?.length ?? 0);
+          const _zMin = _blockSegZ ? _blockSegZ[0] : z_range.length > 0 ? Math.min(...z_range) : 0;
+          const _zMax = _blockSegZ ? _blockSegZ[1] : z_range.length > 0 ? Math.max(...z_range) + 1 : (merged_derivedImages?.length ?? 0);
           segments[segmentNumber] = {
             segmentIndex: segmentNumber,
             label: label_name,
@@ -2047,6 +2114,9 @@ const commandsModule = ({
               center:  z_range.length > 0 ? z_range.reduce((sum, z) => sum + z, 0) / z_range.length : 0,
               segZ0: _zMin,
               segZ1: _zMax,
+              // DISPLAY indices of the slices holding this mask — what the next refine (by either
+              // model) and undo clear from. Only recorded by the block-per-segment write.
+              ...(_nextBlocks ? { cropBox: null, dirtySlices: z_range } : {}),
             }
           };
 
@@ -2067,7 +2137,7 @@ const commandsModule = ({
           // upstream reshaped the list — in which case fall back to today's length-division
           // behaviour rather than register a representation whose blocks disagree with its images.
           const _flatExisting = flattenBlocks(existingBlocks);
-          const _sam2Blocks =
+          const _sam2Blocks = _nextBlocks ? _nextBlocks :
             _flatExisting.length === derivedImageIds.length &&
             _flatExisting.every((id, i) => id === derivedImageIds[i])
               ? existingBlocks
@@ -2089,6 +2159,10 @@ const commandsModule = ({
             z_range,
             blocks: _sam2Blocks,
           });
+          // Evict the block a refine replaced, now that nothing references its images.
+          for (const _oid of _orphanedImageIds) {
+            try { cache.removeImageLoadObject(_oid, { force: true }); } catch { /* already gone */ }
+          }
           const end = Date.now();
           console.log(`Time taken: ${(end - start)/1000} Seconds`);
           perf.measure('sam2', _perfT0);

@@ -222,6 +222,62 @@ export function writeMaskSliceInPlace(
   return wrote;
 }
 
+/**
+ * Working-order extent of a FULL-VOLUME 0/1 mask: one slice per series slice, laid end to end (the
+ * shape the SAM2 family returns — no crop geometry). `w0`/`w1` are a half-open range of slices that
+ * contain at least one `1`, or -1/-1 for an empty mask.
+ *
+ * Returns null when the buffer cannot be cut into `sliceCount` equal slices; the caller must refuse
+ * to write rather than guess a slice length, because a wrong one shears the mask across slices.
+ */
+export function fullMaskSliceExtent(
+  mask: { length: number; subarray(a: number, b: number): { indexOf(v: number): number } },
+  sliceCount: number
+): { sliceLen: number; w0: number; w1: number } | null {
+  if (!(sliceCount > 0) || !mask || mask.length === 0) {
+    return null;
+  }
+  const sliceLen = mask.length / sliceCount;
+  if (!Number.isInteger(sliceLen)) {
+    return null;
+  }
+  let w0 = -1;
+  let w1 = -1;
+  for (let w = 0; w < sliceCount; w++) {
+    if (mask.subarray(w * sliceLen, (w + 1) * sliceLen).indexOf(1) !== -1) {
+      if (w0 < 0) {
+        w0 = w;
+      }
+      w1 = w + 1;
+    }
+  }
+  return { sliceLen, w0, w1 };
+}
+
+/**
+ * Is this a block-per-segment layout — does every listed segment own a block of its own?
+ *
+ * That is what nnInteractive and a reloaded DICOM-SEG produce, and the only layout a new segment
+ * can simply be APPENDED to. False for a shared single layer (several segments stored as different
+ * values in one block), where appending a block would leave the other segments unbound.
+ * Vacuously true for no blocks / no segments: nothing is shared yet.
+ */
+export function blocksArePerSegment(blocks: LabelmapBlock[], segmentIndices: number[]): boolean {
+  const owners = new Set<number>();
+  for (const b of blocks) {
+    if (owners.has(b.segmentIndex)) {
+      return false; // two blocks claiming one segment: not a layout we can reason about
+    }
+    owners.add(b.segmentIndex);
+  }
+  for (const s of segmentIndices) {
+    if (Number.isFinite(s) && s > 0 && !owners.has(s)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Does this block cover the whole working range [w0, w1)? */
 export function blockContains(block: LabelmapBlock, w0: number, w1: number): boolean {
   return w0 >= block.z0 && w1 <= block.z0 + block.imageIds.length;
